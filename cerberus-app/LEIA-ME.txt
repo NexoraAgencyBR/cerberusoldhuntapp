@@ -1,0 +1,26 @@
+Cerberus no celular
+===================
+
+COLOCAR NO AR (uma vez, pelo computador)
+1. Em github.com, clique em + > New repository. Nome: cerberus. Deixe Public.
+2. No repositório, clique em "uploading an existing file".
+3. Arraste TUDO que está dentro desta pasta, inclusive a pasta fonts, e
+   clique em Commit changes.
+4. Vá em Settings > Pages. Em Branch, escolha main e / (root). Salve.
+5. Espere 1 a 2 min. O endereço fica: https://SEU-USUARIO.github.io/cerberus/
+
+ATUALIZAR O APP
+No repositório: Add file > Upload files, arraste os arquivos novos por cima e
+clique em Commit changes. O endereço e o QR code continuam os mesmos.
+
+CONECTAR
+1. No painel da extensão: Alertas > App do celular > ligue.
+2. Cole o endereço. Aparece um QR code.
+3. Aponte a câmera do celular, abra o link e adicione à tela inicial.
+   iPhone: antes de adicionar, toque em Mais > Copiar código. Depois abra pelo
+   ícone e cole o código uma vez.
+
+SEGURANÇA
+- O repositório é público, mas não tem nenhum dado nem chave sua.
+- A chave vai só no QR code. Não mostre em live ou print. Se vazar, clique em
+  "Desconectar celulares" no painel.
