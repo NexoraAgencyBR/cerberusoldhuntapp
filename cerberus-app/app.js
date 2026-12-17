@@ -1,4 +1,4 @@
-/* Cerberus no celular. Conversa com a extensão pelo ntfy, tudo cifrado (AES-GCM).
+/* Cerberus no celular. Conversa com a extensão com tudo cifrado (AES-GCM).
  * A chave fica só neste aparelho; o endereço do app não guarda dado nenhum. */
 (() => {
   'use strict';
@@ -36,7 +36,7 @@
   }
 
   // ---------- estado ----------
-  let tab = 'home', st = mem.get('state'), hist = mem.get('hist'), shots = null, stock = null, note = '', sheet = null, es = null, bootAt = Date.now(), netBad = '', downAt = 0;
+  let tab = 'home', st = mem.get('state'), hist = mem.get('hist'), shots = null, stock = null, note = '', sheet = null, bootAt = Date.now(), netBad = '', downAt = 0;
   const waits = new Map(), seen = new Set();
   const who = mem.get('who') || b64(crypto.getRandomValues(new Uint8Array(6))); mem.set('who', who);
   const live = { pc: null, dc: null, state: 'off', lastAt: 0, fails: 0, nextTry: 0, timer: 0 };
@@ -48,16 +48,75 @@
   const COSTS = [[100, '100+10'], [10, '10+1'], [1, '×1']];
   const marks = { pull: new Set(), comb: new Set(mem.get('comb') || ['Itens']) };
 
+  // ---------- mensageiro (MQTT por WebSocket seguro) ----------
+  // Usa dois servidores públicos ao mesmo tempo: se um cair, o outro segura.
+  // Eles só veem texto cifrado; a chave nunca sai dos seus aparelhos.
+  const BROKERS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+  function makeBus(topic, onText, onChange) {
+    const E = new TextEncoder(), D = new TextDecoder();
+    const str = (t) => { const b = E.encode(t); return [b.length >> 8, b.length & 255, ...b]; };
+    const packet = (head, body) => {
+      const len = []; let n = body.length;
+      do { let d = n % 128; n = Math.floor(n / 128); if (n) d |= 128; len.push(d); } while (n);
+      const out = new Uint8Array(1 + len.length + body.length);
+      out[0] = head; out.set(len, 1); out.set(body, 1 + len.length);
+      return out;
+    };
+    const links = BROKERS.map((url) => ({ url, ws: null, ready: false, wait: 1000, next: 0, seenAt: 0, pingAt: 0 }));
+    let dead = false;
+    function open(l) {
+      let ws; try { ws = new WebSocket(l.url, 'mqtt'); } catch { l.next = Date.now() + 30000; return; }
+      l.ws = ws; l.seenAt = l.pingAt = Date.now(); ws.binaryType = 'arraybuffer';
+      let buf = new Uint8Array(0);
+      ws.onopen = () => ws.send(packet(16, [...str('MQTT'), 4, 2, 0, 60, ...str('cb' + Math.random().toString(36).slice(2, 14))]));
+      ws.onmessage = (e) => {
+        l.seenAt = Date.now();
+        const add = new Uint8Array(e.data), all = new Uint8Array(buf.length + add.length); all.set(buf); all.set(add, buf.length); buf = all;
+        for (;;) { // um pacote pode chegar partido ou colado em outro
+          let i = 1, n = 0, m = 1, b;
+          do { if (i >= buf.length) return; b = buf[i++]; n += (b & 127) * m; m *= 128; } while (b & 128 && i < 5);
+          if (n > 65536) return ws.close();
+          if (buf.length < i + n) return;
+          const type = buf[0] >> 4, body = buf.slice(i, i + n);
+          buf = buf.slice(i + n);
+          if (type === 2) { if (body[1]) return ws.close(); ws.send(packet(130, [0, 1, ...str(topic), 0])); }
+          if (type === 9) { l.ready = true; l.wait = 1000; onChange(); }
+          if (type === 3) { const t = (body[0] << 8) | body[1]; if (D.decode(body.slice(2, 2 + t)) === topic) onText(D.decode(body.slice(2 + t))); }
+        }
+      };
+      ws.onclose = () => { if (l.ws !== ws) return; l.ws = null; l.ready = false; l.next = Date.now() + l.wait; l.wait = Math.min(l.wait * 2, 60000); if (!dead) onChange(); };
+    }
+    const tick = () => {
+      if (dead) return;
+      const now = Date.now();
+      for (const l of links) {
+        if (!l.ws) { if (now >= l.next) open(l); continue; }
+        if (now - l.seenAt > 100000 || (!l.ready && now - l.seenAt > 15000)) { const w = l.ws; l.ws = null; l.ready = false; l.next = now + l.wait; l.wait = Math.min(l.wait * 2, 60000); try { w.close(); } catch {} onChange(); continue; }
+        if (l.ready && now - l.pingAt > 25000) { l.pingAt = now; l.ws.send(new Uint8Array([192, 0])); }
+      }
+    };
+    const timer = setInterval(tick, 2000); tick();
+    return {
+      tick,
+      ready: () => links.some((l) => l.ready),
+      send(to, text) { let ok = false; const p = packet(48, [...str(to), ...E.encode(text)]); for (const l of links) if (l.ready) { try { l.ws.send(p); ok = true; } catch {} } return ok; },
+      close() { dead = true; clearInterval(timer); links.forEach((l) => { const w = l.ws; l.ws = null; l.ready = false; try { w?.close(); } catch {} }); }
+    };
+  }
+
   // ---------- conversa ----------
+  let bus = null, skew = 0, hbAt = 0;
   async function send(msg, label) {
     if (!K) return null;
     const id = b64(crypto.getRandomValues(new Uint8Array(9)));
     if (isLive() && msg.c !== 'rtc') live.dc.send(JSON.stringify({ ...msg, id }));
-    else try {
-      const r = await fetch('https://ntfy.sh/', { method: 'POST', body: JSON.stringify({ topic: K.up, message: await seal({ ...msg, id }), priority: 1 }) });
-      if (!r.ok) throw new Error(r.status === 429 ? 'O limite diário de mensagens do ntfy acabou.' : 'O ntfy respondeu erro ' + r.status + '.');
-      netBad = '';
-    } catch (e) { netBad = e.message.includes('ntfy') ? e.message : 'Sem internet no celular.'; toast(netBad, true); conn(); return null; }
+    else {
+      for (let i = 0; i < 24 && !bus?.ready(); i++) await new Promise((ok) => setTimeout(ok, 250)); // espera conectar
+      if (!bus?.ready() || !bus.send(K.up, await seal({ ...msg, id, ts: Date.now() + skew }))) {
+        if (msg.c !== 'hb') toast(navigator.onLine ? 'Não consegui falar com o mensageiro. Tentando de novo…' : 'O celular está sem internet.', true);
+        return null;
+      }
+    }
     if (label) {
       note = label;
       waits.set(id, setTimeout(() => { waits.delete(id); note = ''; toast('O computador não respondeu em 2 min. Veja se o jogo está aberto no Chrome.', true); draw(); }, 120000));
@@ -67,25 +126,19 @@
   }
   function settle(id) { const t = waits.get(id); if (t) clearTimeout(t); waits.delete(id); note = ''; }
   function listen() {
-    es?.close();
-    if (!K) return;
-    es = new EventSource(`https://ntfy.sh/${K.down}/sse?since=15m`); // pega a última atualização sem gastar mensagem
-    es.onmessage = async (e) => {
-      let raw; try { raw = JSON.parse(e.data); } catch { return; }
-      if (raw.event !== 'message' || seen.has(raw.id)) return;
-      seen.add(raw.id);
-      const m = await open(raw.message || '');
-      if (!m) return;
+    if (!K || bus) return;
+    downAt = Date.now();
+    bus = makeBus(K.down, async (text) => {
+      const m = text.length < 40000 && await open(text);
+      if (!m || seen.has(m.mid || m.id + m.t)) return;
+      seen.add(m.mid || m.id + m.t);
       if (m.t === 'rtc') return gotAnswer(m);
-      // respostas antigas não interessam; o estado antigo sim
-      if (m.t !== 'state' && Date.now() - m.at > 120000) return;
       receive(m);
-    };
-    es.onerror = () => { if (!downAt) downAt = Date.now(); };
-    es.onopen = () => { downAt = 0; netBad = ''; conn(); };
+    }, () => { downAt = bus?.ready() ? 0 : downAt || Date.now(); if (bus?.ready() && Date.now() - hbAt > 3000) beat(true); conn(); });
   }
+  function beat(hi) { hbAt = Date.now(); send({ c: 'hb', hi: !!hi }); } // avisa o computador que tem alguém olhando
   function receive(m) {
-    if (m.t === 'state') { if (st && m.at < st.at) return; const old = st; st = m; sample(); const lg = (m.drops || []).find((x) => x.l); if (old && lg && lg.t > Math.max(0, ...(old.drops || []).map((x) => x.t)) ) { toast('Lendário! ' + (lg.p ? 'Parceiro ' : '') + lg.i); try { navigator.vibrate?.([200, 100, 200, 100, 400]); } catch {} } if (!isLive() || Date.now() % 5 === 0) mem.set('state', st); if (old && !/^(home|drops)$/.test(tab)) return conn(); }
+    if (m.t === 'state') { if (st && m.at <= st.at && st.at - m.at < 600000) return; skew = m.at - Date.now(); const old = st; st = m; sample(); const lg = (m.drops || []).find((x) => x.l); if (old && lg && lg.t > Math.max(0, ...(old.drops || []).map((x) => x.t)) ) { toast('Lendário! ' + (lg.p ? 'Parceiro ' : '') + lg.i); try { navigator.vibrate?.([200, 100, 200, 100, 400]); } catch {} } if (!isLive() || Date.now() % 5 === 0) mem.set('state', st); if (old && !/^(home|drops)$/.test(tab)) return conn(); }
     if (m.t === 'hist') { hist = m; mem.set('hist', hist); }
     if (m.t === 'reply') {
       if (m.wait) { if (waits.has(m.id)) { clearTimeout(waits.get(m.id)); waits.set(m.id, setTimeout(() => { settle(m.id); draw(); }, 600000)); note = m.msg; } }
@@ -105,7 +158,7 @@
   }
   async function goLive(manual) {
     if (!K || live.state !== 'off' || document.visibilityState !== 'visible' || typeof RTCPeerConnection === 'undefined') return;
-    if (!manual && (Date.now() < live.nextTry || (st?.q && st.q.l < 1))) return;
+    if (!bus?.ready() || (!manual && Date.now() < live.nextTry)) return;
     live.state = 'try'; conn();
     const pc = live.pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] });
     const dc = pc.createDataChannel('cerberus');
@@ -113,7 +166,7 @@
     dc.onmessage = (e) => { live.lastAt = Date.now(); let m; try { m = JSON.parse(e.data); } catch { return; } receive(m); };
     dc.onclose = () => { if (live.pc === pc) { live.nextTry = Date.now() + 5000; liveOff(false); } };
     pc.onconnectionstatechange = () => { if (live.pc === pc && pc.connectionState === 'failed') liveOff(true); };
-    live.timer = setTimeout(() => { if (live.pc === pc && live.state !== 'on') liveOff(true); }, 75000);
+    live.timer = setTimeout(() => { if (live.pc === pc && live.state !== 'on') liveOff(true); }, 30000);
     try {
       await pc.setLocalDescription(await pc.createOffer());
       await new Promise((ok) => { const t = setTimeout(ok, 3000); pc.onicecandidate = (e) => { if (!e.candidate) { clearTimeout(t); ok(); } }; });
@@ -127,13 +180,6 @@
     if (!live.pc || live.state !== 'try' || m.id !== live.ask || live.pc.signalingState !== 'have-local-offer') return;
     live.pc.setRemoteDescription({ type: 'answer', sdp: m.sdp }).catch(() => liveOff(true));
   }
-  function manual() {
-    if (isLive()) return toast('Já está ao vivo.');
-    if (st?.q && st.q.m < 1) return toast('As 20 atualizações manuais das últimas 24 h acabaram. A automática continua.', true);
-    if (st?.q) st.q.m--;
-    send({ c: 'now' }); toast('Pedido enviado. Chega em até 15 s.'); draw();
-  }
-
   // ---------- gráfico ----------
   function sample() {
     if (st.off || st.xg == null) return;
@@ -176,14 +222,14 @@
     const el = $('#conn'); let text, bad = false;
     if (!K) text = 'Não conectado';
     else if (netBad) { text = netBad; bad = true; }
-    else if (downAt && Date.now() - downAt > 12000) { text = 'Reconectando…'; bad = true; }
+    else if (downAt && Date.now() - downAt > 12000) { text = navigator.onLine ? 'Reconectando…' : 'Celular sem internet'; bad = true; }
     else if (isLive()) text = st?.off ? 'Ao vivo, mas o jogo saiu da batalha' : 'Ao vivo';
     else {
-      const s = st ? Math.round((Date.now() - st.at) / 1000) : null, every = st?.q?.e || 11;
+      const s = st ? Math.round((Date.now() + skew - st.at) / 1000) : null, off = Date.now() - bootAt > 20000;
       const when = s == null ? 'Esperando o computador…' : s < 60 ? 'Atualizado agora' : `Atualizado há ${dur(s / 60)}`;
-      if (s != null && s > (every + 4) * 60) { text = `Sem notícia do computador há ${dur(s / 60)}`; bad = true; }
-      else if (s == null && Date.now() - bootAt > 90000) { text = 'O computador não respondeu'; bad = true; }
-      else text = live.state === 'try' ? when + ', ligando ao vivo…' : when + (s == null ? '' : `, a cada ${every} min`);
+      if (s != null && s > 60 && off) { text = `Sem notícia do computador há ${dur(s / 60)}`; bad = true; }
+      else if (s == null && off) { text = 'O computador não respondeu'; bad = true; }
+      else text = live.state === 'try' ? when + ', ligando ao vivo…' : when + (s == null ? '' : ', a cada 5 s');
     }
     el.textContent = text; el.className = bad ? 'bad' : isLive() ? 'live' : '';
   }
@@ -197,8 +243,7 @@
         <div class="row"><span>${esc(s.name)} <span class="dim">nível ${esc(s.level)}</span></span><span>${esc(s.area || '?')} <span class="dim">${esc(s.mode)}</span></span></div>
         <div class="row"><span class="dim">Cobre por hora</span><span>${fmt(s.cph)}</span></div><p></p>
         ${bar('hp', 'Vida', fmt(s.hp) + '%', s.hp)}${bar('fu', 'Fúria', fmt(s.fury) + '%', s.fury)}${bar('xp', 'XP', fmt(s.xp, 1) + '%', s.xp)}
-        ${isLive() ? '' : `<p class="box small">${live.state === 'try' ? 'Ligando ao vivo com o computador…' : 'Sem conexão direta agora.'} Atualiza sozinho a cada ${s.q?.e || 11} min, o dia inteiro. Restam ${fmt(s.q?.m ?? 20)} de 20 atualizações manuais.</p>
-        <div class="two"><button class="btn" data-a="now" ${s.q && s.q.m < 1 ? 'disabled' : ''}>Atualizar agora</button><button class="btn" data-a="live" ${live.state === 'try' ? 'disabled' : ''}>Tentar ao vivo</button></div>`}
+        ${isLive() ? '' : `<p class="box small">${live.state === 'try' ? 'Ligando a conexão direta com o computador. Enquanto isso, atualiza a cada 5 s.' : 'Sua rede não deixou a conexão direta. Atualiza a cada 5 s.'}</p>${live.state === 'try' ? '' : '<button class="btn" data-a="live">Tentar ao vivo</button>'}`}
         <h2>Ritmo</h2>${chart(1, 'XP por hora', '%', 1)}${chart(2, 'Cobre por hora', '', 0)}
         <h2>Comandos</h2>
         ${s.busy ? `<p class="box">${esc(s.status || 'Automação em andamento…')}</p>` : ''}
@@ -274,7 +319,6 @@
     holding = false; const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset;
     if (d.tab) { tab = d.tab; draw(); scrollTo(0, 0); if (tab === 'more' && (isLive() || !hist || Date.now() - hist.at > 1800000)) send({ c: 'hist' }); return; }
-    if (d.a === 'now') return manual();
     if (d.a === 'live') return goLive(true);
     if (d.do) return send({ c: 'do', a: d.do }, { collect: 'Pedindo para recolher…', bag: 'Pedindo para ver a mochila…', scroll: 'Pedindo a troca de scroll…', food: 'Pedindo a troca de comida…', stop: 'Pedindo para parar…', pause: 'Pedindo para pausar…', resume: 'Pedindo para voltar…' }[d.do]);
     if (d.a === 'pull') { if (!marks.pull.size) return toast('Marque pelo menos uma categoria.', true); return send({ c: 'shots' }, 'Pedindo o saldo de tiros…'); }
@@ -289,7 +333,7 @@
     }
     if (d.a === 'pair') { const k = pickKey($('#code').value.trim()); if (!k) return toast('Esse código não é válido. Copie de novo no painel.', true); document.activeElement?.blur(); return connect(k); }
     if (d.a === 'copykey') return navigator.clipboard.writeText(secret).then(() => toast('Código copiado. Não mande para ninguém.'), () => toast('Não consegui copiar.', true));
-    if (d.a === 'forget') { if (d.sure) { es?.close(); liveOff(false); pts = []; mem.del('pts'); K = null; secret = null; st = hist = null; ['key', 'state', 'hist'].forEach(mem.del); draw(); } else { d.sure = 1; b.textContent = 'Toque de novo'; } }
+    if (d.a === 'forget') { if (d.sure) { bus?.close(); bus = null; liveOff(false); pts = []; mem.del('pts'); K = null; secret = null; st = hist = null; ['key', 'state', 'hist'].forEach(mem.del); draw(); } else { d.sure = 1; b.textContent = 'Toque de novo'; } }
   });
   document.addEventListener('input', (e) => {
     const i = e.target.dataset.times; if (i == null || !sheet) return;
@@ -309,7 +353,7 @@
 
   // ---------- início ----------
   async function connect(s) {
-    await useSecret(s); mem.set('key', s); tab = 'home'; bootAt = Date.now(); draw(); listen(); goLive();
+    await useSecret(s); mem.set('key', s); tab = 'home'; bootAt = Date.now(); draw(); bus?.close(); bus = null; listen();
   }
   document.addEventListener('visibilitychange', () => {
     if (!K) return;
@@ -317,12 +361,15 @@
       listen();
       if (mem.get('awake')) keepAwake(true);
       if (live.state === 'on' && !isLive()) live.nextTry = 0;
-    } else { es?.close(); es = null; }
+      beat(true);
+    } else if (!isLive()) { bus?.close(); bus = null; }
   });
   setInterval(() => {
     conn();
     if (!K || document.visibilityState !== 'visible') return;
     if (live.state === 'on' && !isLive()) { live.nextTry = Date.now(); liveOff(false); }
+    if (!bus) listen();
+    if (!isLive() && Date.now() - hbAt > 18000 && bus?.ready()) beat();
     if (live.state === 'off') goLive();
   }, 3000);
   (async () => {
