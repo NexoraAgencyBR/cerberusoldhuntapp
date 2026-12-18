@@ -138,6 +138,7 @@
   }
   function beat(hi) { hbAt = Date.now(); send({ c: 'hb', hi: !!hi }); } // avisa o computador que tem alguém olhando
   function receive(m) {
+    if (m.t === 'noview') { toast(m.msg, true); return; }
     if (m.t === 'state') { if (st && m.at <= st.at && st.at - m.at < 600000) return; skew = m.at - Date.now(); const old = st; st = m; sample(); const lg = (m.drops || []).find((x) => x.l); if (old && lg && lg.t > Math.max(0, ...(old.drops || []).map((x) => x.t)) ) { toast('Lendário! ' + (lg.p ? 'Parceiro ' : '') + lg.i); try { navigator.vibrate?.([200, 100, 200, 100, 400]); } catch {} } if (!isLive() || Date.now() % 5 === 0) mem.set('state', st); if (old && !/^(home|drops)$/.test(tab)) return conn(); }
     if (m.t === 'hist') { hist = m; mem.set('hist', hist); }
     if (m.t === 'reply') {
@@ -152,7 +153,7 @@
   function liveOff(failed) {
     clearTimeout(live.timer);
     try { live.pc?.close(); } catch {}
-    live.pc = live.dc = null; live.state = 'off';
+    live.pc = live.dc = live.stream = null; live.state = 'off'; attach();
     if (failed) { live.fails++; live.nextTry = Date.now() + [60000, 180000, 600000, 1800000][Math.min(3, live.fails - 1)]; }
     draw();
   }
@@ -162,7 +163,9 @@
     live.state = 'try'; conn();
     const pc = live.pc = new RTCPeerConnection({ iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] });
     const dc = pc.createDataChannel('cerberus');
-    dc.onopen = () => { if (live.pc !== pc) return; clearTimeout(live.timer); live.dc = dc; live.state = 'on'; live.fails = 0; live.lastAt = Date.now(); draw(); };
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.ontrack = (e) => { live.stream = new MediaStream([e.track]); attach(); };
+    dc.onopen = () => { if (live.pc !== pc) return; clearTimeout(live.timer); live.dc = dc; live.state = 'on'; live.fails = 0; live.lastAt = Date.now(); if (viewOn) view(true); draw(); };
     dc.onmessage = (e) => { live.lastAt = Date.now(); let m; try { m = JSON.parse(e.data); } catch { return; } receive(m); };
     dc.onclose = () => { if (live.pc === pc) { live.nextTry = Date.now() + 5000; liveOff(false); } };
     pc.onconnectionstatechange = () => { if (live.pc === pc && pc.connectionState === 'failed') liveOff(true); };
@@ -175,6 +178,17 @@
       live.ask = await send({ c: 'rtc', who, sdp });
       if (!live.ask) liveOff(true);
     } catch { if (live.pc === pc) liveOff(true); }
+  }
+  // ---------- tela do jogo ----------
+  let viewOn = mem.get('view') !== false;
+  function view(on) { viewOn = on; mem.set('view', on); if (isLive()) live.dc.send(JSON.stringify({ c: 'view', on, id: b64(crypto.getRandomValues(new Uint8Array(6))) })); attach(); }
+  function attach() {
+    const v = $('#game'), w = $('#visor'); if (!v) return;
+    const ok = isLive() && viewOn && live.stream;
+    if (ok && v.srcObject !== live.stream) { v.srcObject = live.stream; v.play().catch(() => {}); }
+    if (!ok && v.srcObject) v.srcObject = null;
+    w.classList.toggle('on', !!ok);
+    $('#vmsg').textContent = !isLive() ? 'A imagem aparece quando a conexão estiver ao vivo' : !viewOn ? 'Imagem desligada' : st?.hid ? 'O jogo está em segundo plano no PC, então a imagem congela' : '';
   }
   function gotAnswer(m) {
     if (!live.pc || live.state !== 'try' || m.id !== live.ask || live.pc.signalingState !== 'have-local-offer') return;
@@ -238,20 +252,22 @@
   const views = {
     home() {
       if (!st) return '<p class="box">Esperando a primeira resposta do computador. Deixe o jogo aberto no Chrome, com "Ligar o app do celular" marcado no painel.</p>';
-      const s = st, bar = (c, l, v, p) => `<div class="small"><span class="dim">${l}</span> ${v}</div><div class="bar"><i class="${c}" data-p="${Math.max(0, Math.min(100, p || 0))}"></i></div>`;
-      return `<div class="two hero"><div><span>XP por hora, média</span><b>${fmt(s.xph, 1)}%</b></div><div><span>Próximo nível em</span><b>${dur(s.lvlMin)}</b></div></div>
-        <div class="row"><span>${esc(s.name)} <span class="dim">nível ${esc(s.level)}</span></span><span>${esc(s.area || '?')} <span class="dim">${esc(s.mode)}</span></span></div>
-        <div class="row"><span class="dim">Cobre por hora</span><span>${fmt(s.cph)}</span></div><p></p>
-        ${bar('hp', 'Vida', fmt(s.hp) + '%', s.hp)}${bar('fu', 'Fúria', fmt(s.fury) + '%', s.fury)}${bar('xp', 'XP', fmt(s.xp, 1) + '%', s.xp)}
+      const s = st, bar = (c, l, v, p) => `<div class="small"><span class="dim">${l}</span> ${v}</div><div class="bar"><i class="${c}" data-p="${Math.max(0, Math.min(100, p || 0))}"></i></div>`, bar2 = (...a) => `<div>${bar(...a)}</div>`;
+      const hp = s.hpv && s.hpv[0] != null ? `${fmt(s.hpv[0])} / ${fmt(s.hpv[1])}` : fmt(s.hp) + '%';
+      return `${bar('hp', 'Vida', hp, s.hp)}<div class="two">${bar2('fu', 'Fúria', fmt(s.fury) + '%', s.fury)}${bar2('xp', 'XP', fmt(s.xp, 1) + '%', s.xp)}</div>
+        <div class="two hero"><div><span>XP por hora, média</span><b>${fmt(s.xph, 1)}%</b></div><div><span>Próximo nível em</span><b>${dur(s.lvlMin)}</b></div></div>
+        <div class="row"><span class="dim">Cobre por hora</span><span>${fmt(s.cph)}</span></div>
+        ${s.buffs ? `<h2>Bônus ativos</h2><div class="chips">${s.buffs.map(([l, ok]) => `<span class="${ok ? 'yes' : 'no'}">${esc(l)}<i>${ok ? 'ativo' : 'desligado'}</i></span>`).join('')}</div>` : ''}
         ${isLive() ? '' : `<p class="box small">${live.state === 'try' ? 'Ligando a conexão direta com o computador. Enquanto isso, atualiza a cada 5 s.' : 'Sua rede não deixou a conexão direta. Atualiza a cada 5 s.'}</p>${live.state === 'try' ? '' : '<button class="btn" data-a="live">Tentar ao vivo</button>'}`}
         <h2>Ritmo</h2>${chart(1, 'XP por hora', '%', 1)}${chart(2, 'Cobre por hora', '', 0)}
         <h2>Comandos</h2>
         ${s.busy ? `<p class="box">${esc(s.status || 'Automação em andamento…')}</p>` : ''}
         <div class="two"><button class="btn" data-do="collect" ${busy()}>Recolher</button><button class="btn" data-do="bag" ${busy()}>Ver mochila</button>
         <button class="btn" data-do="scroll" ${busy()}>Trocar scroll</button><button class="btn" data-do="food" ${busy()}>Trocar comida</button>
-        <button class="btn warn" data-do="stop">Parar</button>${s.paused ? '<button class="btn main" data-do="resume">Voltar</button>' : '<button class="btn" data-do="pause">Pausar tudo</button>'}</div>
+        <button class="btn" data-a="city" ${busy()}>Ir à cidade</button><button class="btn warn" data-do="stop">Parar</button>${s.paused ? '<button class="btn main" data-do="resume">Voltar</button>' : '<button class="btn" data-do="pause">Pausar tudo</button>'}</div>
         ${s.paused ? '<p class="note">Automações pausadas. Os avisos continuam.</p>' : ''}
         <h2>Recursos</h2>${Object.entries(s.coins || {}).map(([k, v]) => `<div class="row"><span>${esc(k === 'GOLD' ? 'Gold' : k)}</span><span>${fmt(v)}</span></div>`).join('')}
+        ${s.bmk > Date.now() ? `<div class="row"><span>Mercado Negro muda em</span><span>${dur((s.bmk - Date.now()) / 60000)}</span></div>` : ''}${s.prey ? `<div class="row"><span>Prey</span><span class="ok">${s.prey} rolagem(ns) grátis</span></div>` : ''}
         ${s.bag ? `<div class="row"><span>Mochila <span class="dim small">${s.bagAt ? 'às ' + hhmm(s.bagAt) : ''}</span></span><span>${fmt(s.bag[0])} de ${fmt(s.bag[1])}</span></div>` : ''}
         <h2>Consumíveis</h2>${(s.items || []).map((i) => `<div class="row"><span>${esc(i.n)}</span><span class="${i.c === 0 ? 'red' : ''}">${fmt(i.c)}</span></div>`).join('')}`;
     },
@@ -263,7 +279,7 @@
     pull: () => `<h2>Dar tiro</h2><p class="note">Marque o que quer. Antes de gastar, você escolhe qual tiro e confirma.</p>${chk('pull', PULLS)}<p></p><button class="btn main" data-a="pull" ${busy()}>Continuar</button>`,
     comb: () => `<h2>Combinar</h2><p class="note">Marque as categorias. O computador lê o estoque e você escolhe a raridade e as tentativas.</p>${chk('comb', CATS)}<p></p><button class="btn main" data-a="comb" ${busy()}>Continuar</button>`,
     more() {
-      const set = st?.set || {}, tog = [['autoCollect', 'Recolher automaticamente'], ['swapScroll', 'Trocar o scroll quando acabar'], ['swapDrop', 'Sem scroll de XP, usar o de Drop'], ['swapFood', 'Trocar a comida quando acabar'], ['bagAuto', 'Conferir a mochila de tempos em tempos'], ['reportOn', 'Enviar relatório']];
+      const set = st?.set || {}, tog = [['autoCollect', 'Recolher automaticamente'], ['swapScroll', 'Trocar o scroll quando acabar'], ['swapDrop', 'Sem scroll de XP, usar o de Drop'], ['swapFood', 'Trocar a comida quando acabar'], ['bagAuto', 'Conferir a mochila de tempos em tempos'], ['fountainOn', 'Jogar moeda na Fonte'], ['feedOn', 'Alimentar um animal'], ['shopOn', 'Comprar na cidade o que faltar'], ['reportOn', 'Enviar relatório']];
       const day = (k) => k.slice(8) + '/' + k.slice(5, 7);
       return `<h2>Automações</h2>${st ? tog.map(([k, l]) => `<label class="row"><span>${l}</span><input type="checkbox" data-set="${k}" ${set[k] ? 'checked' : ''}></label>`).join('') : '<p class="note">Esperando o computador.</p>'}
         <h2>Por dia</h2>${hist?.days?.length ? hist.days.map((d) => `<div class="row"><span>${day(d.k)} <span class="dim small">${dur(d.ms / 60000)}</span><br><span class="dim small">${fmt(d.cobre)} de cobre, ${fmt(d.drops)} drops${d.leg ? `, <span class="leg">${d.leg} lendário(s)</span>` : ''}</span></span><span>+${fmt(d.xp, 1)}%</span></div>`).join('') : '<p class="note">Carregando do computador…</p>'}
@@ -277,6 +293,9 @@
   function draw() {
     conn();
     $('#nav').hidden = !K; $('#refresh').hidden = true;
+    $('#visor').hidden = !K || tab !== 'home' || !st;
+    if (st) { $('#vname').textContent = st.name || ''; $('#vsub').textContent = `Nível ${st.level ?? '?'} · ${st.area || '?'}${/cidade/i.test(st.area || '') ? '' : ' ' + (st.mode || '')}`; }
+    attach();
     $('#nav').innerHTML = [['home', 'Início'], ['drops', 'Drops'], ['pull', 'Tiros'], ['comb', 'Combinar'], ['more', 'Mais']].map(([k, l]) => `<button data-tab="${k}" ${tab === k ? 'aria-current="page"' : ''}>${l}</button>`).join('');
     if (document.activeElement?.id !== 'code' && !holding) $('#view').innerHTML = K ? (note ? `<p class="box" role="status">${esc(note)}</p>` : '') + views[tab]() : pairView();
     document.querySelectorAll('[data-p]').forEach((e) => (e.style.transform = `scaleX(${e.dataset.p / 100})`));
@@ -318,8 +337,11 @@
   document.addEventListener('click', async (e) => {
     holding = false; const b = e.target.closest('button'); if (!b) return;
     const d = b.dataset;
-    if (d.tab) { tab = d.tab; draw(); scrollTo(0, 0); if (tab === 'more' && (isLive() || !hist || Date.now() - hist.at > 1800000)) send({ c: 'hist' }); return; }
+    if (d.tab) { tab = d.tab; draw(); scrollTo(0, 0); $('#fx').className = ''; void $('#fx').offsetWidth; $('#fx').className = 'go'; setTimeout(() => ($('#fx').className = ''), 620); if (tab === 'more' && (isLive() || !hist || Date.now() - hist.at > 1800000)) send({ c: 'hist' }); return; }
     if (d.a === 'live') return goLive(true);
+    if (d.a === 'view') return view(!viewOn);
+    if (d.a === 'zoom') return $('#visor').classList.toggle('near');
+    if (d.a === 'city') return send({ c: 'city' }, 'Pedindo para ir à cidade…');
     if (d.do) return send({ c: 'do', a: d.do }, { collect: 'Pedindo para recolher…', bag: 'Pedindo para ver a mochila…', scroll: 'Pedindo a troca de scroll…', food: 'Pedindo a troca de comida…', stop: 'Pedindo para parar…', pause: 'Pedindo para pausar…', resume: 'Pedindo para voltar…' }[d.do]);
     if (d.a === 'pull') { if (!marks.pull.size) return toast('Marque pelo menos uma categoria.', true); return send({ c: 'shots' }, 'Pedindo o saldo de tiros…'); }
     if (d.a === 'comb') { if (!marks.comb.size) return toast('Marque pelo menos uma categoria.', true); return send({ c: 'stock', cats: [...marks.comb] }, 'Pedindo para ler o estoque…'); }

@@ -1,6 +1,6 @@
 // Guarda só a "casca" do app para abrir rápido. Nenhum dado do jogo passa por aqui.
-const V = 'cerberus-3';
-const FILES = ['./', 'app.css', 'app.js', 'emblem.png', 'icon192.png', 'manifest.webmanifest', 'fonts/cinzel-500.woff2', 'fonts/rubik-400.woff2', 'fonts/rubik-500.woff2'];
+const V = 'cerberus-4';
+const FILES = ['./', 'app.css', 'app.js', 'emblem.png', 'icon192.png', 'manifest.webmanifest', 'fonts/mech-600.woff2', 'fonts/rubik-400.woff2', 'fonts/rubik-500.woff2'];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(V).then((c) => c.addAll(FILES)).then(() => self.skipWaiting())));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((ks) => Promise.all(ks.filter((k) => k !== V).map((k) => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener('fetch', (e) => {
