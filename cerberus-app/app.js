@@ -139,7 +139,7 @@
   function beat(hi) { hbAt = Date.now(); send({ c: 'hb', hi: !!hi }); } // avisa o computador que tem alguém olhando
   function receive(m) {
     if (m.t === 'noview') { toast(m.msg, true); return; }
-    if (m.t === 'state') { if (st && m.at <= st.at && st.at - m.at < 600000) return; skew = m.at - Date.now(); const old = st; st = m; sample(); const lg = (m.drops || []).find((x) => x.l); if (old && lg && lg.t > Math.max(0, ...(old.drops || []).map((x) => x.t)) ) { toast('Lendário! ' + (lg.p ? 'Parceiro ' : '') + lg.i); try { navigator.vibrate?.([200, 100, 200, 100, 400]); } catch {} } if (!isLive() || Date.now() % 5 === 0) mem.set('state', st); if (old && !/^(home|drops)$/.test(tab)) return conn(); }
+    if (m.t === 'state') { if (st && m.at <= st.at && st.at - m.at < 600000) return; skew = m.at - Date.now(); const old = st; st = m; sample(); const lk = (m.lucky || []).find((x) => x.l || x.s); if (old?.lucky && lk && lk.t > Math.max(0, ...old.lucky.map((x) => x.t))) { toast(`Saiu no tiro: ${lk.i}, ${[lk.l && 'Lendário', lk.s && 'Shiny'].filter(Boolean).join(' ')}!`); try { navigator.vibrate?.([200, 100, 200, 100, 400]); } catch {} } const lg = (m.drops || []).find((x) => x.l); if (old && lg && lg.t > Math.max(0, ...(old.drops || []).map((x) => x.t)) ) { toast('Lendário! ' + (lg.p ? 'Parceiro ' : '') + lg.i); try { navigator.vibrate?.([200, 100, 200, 100, 400]); } catch {} } if (!isLive() || Date.now() % 5 === 0) mem.set('state', st); if (old && !/^(home|drops)$/.test(tab)) return conn(); }
     if (m.t === 'hist') { hist = m; mem.set('hist', hist); }
     if (m.t === 'reply') {
       if (m.wait) { if (waits.has(m.id)) { clearTimeout(waits.get(m.id)); waits.set(m.id, setTimeout(() => { settle(m.id); draw(); }, 600000)); note = m.msg; } }
@@ -249,6 +249,7 @@
   }
   const chk = (kind, list) => list.map((c) => `<label class="row"><span>${esc(c)}</span><input type="checkbox" data-mark="${kind}" value="${esc(c)}" ${marks[kind].has(c) ? 'checked' : ''}></label>`).join('');
   const busy = () => waits.size ? 'disabled' : '';
+  const luckyRows = (l) => l.map((x) => `<div class="row"><span class="${x.l ? 'leg' : x.s ? 'shi' : 'epi'}">${x.q > 1 ? fmt(x.q) + 'x ' : ''}${esc(x.i)}<br><span class="small">${x.l ? 'Lendário' : x.e ? 'Épico' : 'Raro'}${x.s ? ' · Shiny' : ''}</span></span><span class="dim small">${esc(x.c)}<br>${new Date(x.t).toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' })} ${hhmm(x.t)}</span></div>`).join('');
   const views = {
     home() {
       if (!st) return '<p class="box">Esperando a primeira resposta do computador. Deixe o jogo aberto no Chrome, com "Ligar o app do celular" marcado no painel.</p>';
@@ -272,8 +273,8 @@
         <h2>Consumíveis</h2>${(s.items || []).map((i) => `<div class="row"><span>${esc(i.n)}</span><span class="${i.c === 0 ? 'red' : ''}">${fmt(i.c)}</span></div>`).join('')}`;
     },
     drops() {
-      const d = st?.drops || [];
-      return `<h2>Seus drops</h2>${d.length ? d.map((x) => `<div class="row"><span class="${x.l ? 'leg' : ''}">${x.p ? 'Parceiro ' : ''}${esc(x.i)}${x.l ? '<br><span class="small">Lendário</span>' : ''}</span><span class="dim">${hhmm(x.t)}</span></div>`).join('') : '<p class="note">Nenhum drop Épico ou melhor nesta sessão.</p>'}
+      const d = st?.drops || [], n = st?.luckyN;
+      return `${n ? `<h2>Saiu nos tiros</h2><div class="three"><div class="leg"><b>${fmt(n.l)}</b>Lendários</div><div class="epi"><b>${fmt(n.e)}</b>Épicos</div><div class="shi"><b>${fmt(n.s)}</b>Shiny</div></div>${luckyRows(st.lucky || []) || '<p class="note">Quando sair Épico, Lendário ou Shiny, aparece aqui.</p>'}` : ''}<h2>Seus drops</h2>${d.length ? d.map((x) => `<div class="row"><span class="${x.l ? 'leg' : ''}">${x.p ? 'Parceiro ' : ''}${esc(x.i)}${x.l ? '<br><span class="small">Lendário</span>' : ''}</span><span class="dim">${hhmm(x.t)}</span></div>`).join('') : '<p class="note">Nenhum drop Épico ou melhor nesta sessão.</p>'}
         <h2>O que as automações fizeram</h2>${(st?.log || []).map((x) => `<div class="row"><span class="small">${esc(x.x)}</span><span class="dim small">${hhmm(x.t)}</span></div>`).join('') || '<p class="note">Nada ainda.</p>'}`;
     },
     pull: () => `<h2>Dar tiro</h2><p class="note">Marque o que quer. Antes de gastar, você escolhe qual tiro e confirma.</p>${chk('pull', PULLS)}<p></p><button class="btn main" data-a="pull" ${busy()}>Continuar</button>`,

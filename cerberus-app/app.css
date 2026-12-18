@@ -90,3 +90,5 @@ main{padding-top:14px}.hero{margin-top:6px}
 @keyframes pl{35%{transform:translateX(-3%) rotate(-1.5deg)}to{transform:translateX(-106%) rotate(-7deg)}}
 @keyframes pr{35%{transform:translateX(3%) rotate(1.5deg)}to{transform:translateX(106%) rotate(7deg)}}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}#fx{display:none!important}}
+.three{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:8px}.three div{padding:9px 11px;background:#0a1a2b;border-left:3px solid currentColor;font-size:13.5px}.three b{display:block;font:600 24px/1.1 Mech,system-ui,sans-serif}
+.leg{color:#ffc94d}.epi{color:#ff7468}.shi{color:#7fe9ff}
